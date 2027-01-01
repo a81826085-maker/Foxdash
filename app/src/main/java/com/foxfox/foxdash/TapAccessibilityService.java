@@ -15,6 +15,9 @@ public class TapAccessibilityService extends AccessibilityService {
         if (getResources().getDisplayMetrics() == null) return false;
         float x = getResources().getDisplayMetrics().widthPixels / 2f;
         float y = getResources().getDisplayMetrics().heightPixels / 2f;
+        return tapAt(x, y);
+    }
+    public boolean tapAt(float x, float y) {
         Path path = new Path(); path.moveTo(x, y);
         GestureDescription.StrokeDescription stroke = new GestureDescription.StrokeDescription(path, 0, 60);
         return dispatchGesture(new GestureDescription.Builder().addStroke(stroke).build(), null, null);
