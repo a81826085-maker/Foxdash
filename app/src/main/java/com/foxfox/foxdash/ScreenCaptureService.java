@@ -4,8 +4,10 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
 import android.media.Image;
 import android.media.ImageReader;
@@ -13,17 +15,20 @@ import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.os.IBinder;
+import android.provider.MediaStore;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
 import android.util.DisplayMetrics;
 import android.view.WindowManager;
 
+import java.io.OutputStream;
 import java.nio.ByteBuffer;
 
 public class ScreenCaptureService extends Service {
     public static final String EXTRA_RESULT_CODE = "result_code";
     public static final String EXTRA_DATA = "projection_data";
     public static final String ACTION_AUTO = "com.foxfox.foxdash.AUTO";
+    public static final String ACTION_BURST = "com.foxfox.foxdash.BURST";
     public static final String EXTRA_AUTO = "auto_enabled";
     public static volatile boolean isRunning = false;
 
@@ -33,6 +38,9 @@ public class ScreenCaptureService extends Service {
     private volatile boolean auto = false;
     private long lastTap = 0;
     private long lastNotice = 0;
+    private int burstRemaining = 0;
+    private long lastBurstFrame = 0;
+    private int burstNumber = 0;
 
     @Override public void onCreate() {
         super.onCreate();
@@ -44,6 +52,17 @@ public class ScreenCaptureService extends Service {
         if (intent != null && ACTION_AUTO.equals(intent.getAction())) {
             auto = intent.getBooleanExtra(EXTRA_AUTO, false);
             updateNotification(auto ? "Автопрыжок включён" : "Анализ без автопрыжков");
+            return START_STICKY;
+        }
+        if (intent != null && ACTION_BURST.equals(intent.getAction())) {
+            if (!isRunning) {
+                updateNotification("Сначала запусти захват экрана");
+            } else {
+                burstRemaining = 5;
+                burstNumber = 0;
+                lastBurstFrame = 0;
+                updateNotification("Снимаю серию: 0/5");
+            }
             return START_STICKY;
         }
         if (intent == null) { stopSelf(); return START_NOT_STICKY; }
@@ -89,15 +108,20 @@ public class ScreenCaptureService extends Service {
         try {
             image = source.acquireLatestImage();
             if (image == null) return;
-            Image.Plane plane = image.getPlanes()[0];
-            ByteBuffer buffer = plane.getBuffer();
-            int pixelStride = plane.getPixelStride();
-            int rowStride = plane.getRowStride();
+            ByteBuffer buffer = image.getPlanes()[0].getBuffer();
+            int pixelStride = image.getPlanes()[0].getPixelStride();
+            int rowStride = image.getPlanes()[0].getRowStride();
             int width = image.getWidth();
             int height = image.getHeight();
 
-            // Ищем резкие контрастные детали в правой части дорожки.
-            // Это первичный эвристический детектор, не полноценная нейросеть.
+            if (burstRemaining > 0) {
+                long now = System.currentTimeMillis();
+                if (now - lastBurstFrame >= 350) {
+                    saveBurstFrame(buffer, pixelStride, rowStride, width, height);
+                    lastBurstFrame = now;
+                }
+            }
+
             int x1 = (int)(width * 0.58f), x2 = (int)(width * 0.84f);
             int y1 = (int)(height * 0.58f), y2 = (int)(height * 0.88f);
             long sum = 0, sumSq = 0;
@@ -137,6 +161,56 @@ public class ScreenCaptureService extends Service {
         }
     }
 
+    private void saveBurstFrame(ByteBuffer source, int pixelStride, int rowStride, int width, int height) {
+        Bitmap bitmap = null;
+        try {
+            int[] pixels = new int[width * height];
+            ByteBuffer buffer = source.duplicate();
+            for (int y = 0; y < height; y++) {
+                int row = y * rowStride;
+                for (int x = 0; x < width; x++) {
+                    int offset = row + x * pixelStride;
+                    int r = buffer.get(offset) & 255;
+                    int g = buffer.get(offset + 1) & 255;
+                    int b = buffer.get(offset + 2) & 255;
+                    int a = buffer.get(offset + 3) & 255;
+                    pixels[y * width + x] = (a << 24) | (r << 16) | (g << 8) | b;
+                }
+            }
+            bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+            bitmap.setPixels(pixels, 0, width, 0, 0, width, height);
+
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.Images.Media.DISPLAY_NAME,
+                    "FoxDash_" + System.currentTimeMillis() + "_" + (burstNumber + 1) + ".jpg");
+            values.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
+            if (Build.VERSION.SDK_INT >= 29) {
+                values.put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/FoxDash");
+                values.put(MediaStore.Images.Media.IS_PENDING, 1);
+            }
+            android.net.Uri uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+            if (uri == null) throw new Exception("Не удалось создать файл");
+            try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+                if (out == null || !bitmap.compress(Bitmap.CompressFormat.JPEG, 88, out))
+                    throw new Exception("Не удалось сохранить кадр");
+            }
+            if (Build.VERSION.SDK_INT >= 29) {
+                ContentValues done = new ContentValues();
+                done.put(MediaStore.Images.Media.IS_PENDING, 0);
+                getContentResolver().update(uri, done, null, null);
+            }
+            burstNumber++;
+            burstRemaining--;
+            updateNotification("Скриншоты FoxDash: " + burstNumber + "/5");
+            if (burstRemaining == 0) updateNotification("Готово: 5 кадров в Pictures/FoxDash");
+        } catch (Exception e) {
+            burstRemaining = 0;
+            updateNotification("Ошибка сохранения скриншота");
+        } finally {
+            if (bitmap != null) bitmap.recycle();
+        }
+    }
+
     private void createChannel() {
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationChannel channel = new NotificationChannel("fox_capture", "FoxDash анализ", NotificationManager.IMPORTANCE_LOW);
@@ -154,6 +228,7 @@ public class ScreenCaptureService extends Service {
     @Override public void onDestroy() {
         isRunning = false;
         auto = false;
+        burstRemaining = 0;
         if (display != null) display.release();
         if (reader != null) reader.close();
         if (projection != null) projection.stop();
