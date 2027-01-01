@@ -24,7 +24,7 @@ public class MainActivity extends Activity {
         root.setGravity(Gravity.CENTER_HORIZONTAL);
 
         TextView title = new TextView(this);
-        title.setText("FOXDash AI\n\nВерсия 0.2 — анализ экрана");
+        title.setText("FOXDash AI\n\nВерсия 0.3 — серия скриншотов");
         title.setTextSize(24);
         root.addView(title);
 
@@ -47,6 +47,20 @@ public class MainActivity extends Activity {
             startActivityForResult(manager.createScreenCaptureIntent(), CAPTURE_REQUEST);
         });
         root.addView(capture);
+
+        Button burstButton = new Button(this);
+        burstButton.setText("Сделать 5 скриншотов для ИИ");
+        burstButton.setOnClickListener(v -> {
+            if (!ScreenCaptureService.isRunning) {
+                Toast.makeText(this, "Сначала запусти анализ экрана", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            Intent i = new Intent(this, ScreenCaptureService.class);
+            i.setAction(ScreenCaptureService.ACTION_BURST);
+            startService(i);
+            status.setText("Снимаю 5 кадров с интервалом 0,35 секунды. Открой Geometry Dash и начни уровень.");
+        });
+        root.addView(burstButton);
 
         Button autoButton = new Button(this);
         autoButton.setText("Включить / выключить автопрыжок");
